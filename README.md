@@ -1,81 +1,146 @@
 # tibia-data-pipeline
 
-Job semanal que lee TibiaWiki con [tibiawiki-sql](https://github.com/Galarzaa90/tibiawiki-sql), arma un dataset con **todas sus categorías** (NPCs con coordenadas, ofertas, destinos y Rashid; imbuements con materiales; ítems con atributos; criaturas con loot, habilidades y resistencias; hechizos; misiones; casas con posición; outfits; mounts; achievements; charms; libros; mundos y updates) y lo publica en Turso como una versión nueva. El backend `tibia-merchants-api` solo lee esa versión; la app nunca habla con Turso.
+Job semanal que lee **TibiaWiki** con [tibiawiki-sql](https://github.com/Galarzaa90/tibiawiki-sql), valida los datos y publica en **Turso** una versión nueva y completa del dataset. El backend [`tibia-merchants-api`](https://github.com/MiguelJeronimo/tibia-merchants-api) solo lee la versión activa, y la app Android nunca habla con Turso.
+
+```
+TibiaWiki ──► tibiawiki-sql (SQLite temporal) ──► validar ──► Turso (dataset N, staging) ──► active_dataset = N
+                                                                                          └─► backend /api/v2 ──► app
+```
+
+Contenido:
+
+- [Qué datos publica](#qué-datos-publica)
+- [Puesta en marcha](#puesta-en-marcha)
+- [Qué hace cada ejecución](#qué-hace-cada-ejecución)
+- [Versiones del dataset](#versiones-del-dataset)
+- [Configuración](#configuración)
+- [Dónde se ejecuta](#dónde-se-ejecuta)
+- [Esquema y modelo ER](#esquema-y-modelo-er)
+- [Consultas para el backend](#consultas-para-el-backend)
+- [Cambios de esquema (migraciones)](#cambios-de-esquema-migraciones)
+- [Desarrollo](#desarrollo)
+- [Problemas frecuentes](#problemas-frecuentes)
+- [Licencia de los datos](#licencia-de-los-datos)
+
+## Qué datos publica
+
+Todas las categorías de tibiawiki-sql 9.0.0. No se guarda ninguna imagen, solo su URL real en la wiki (`image_url`), y cada artículo lleva su `wiki_url`.
+
+| Categoría | Tablas | Filas (dry-run 18 dic 2026) |
+| --- | --- | --- |
+| NPCs | `npc`, `npc_offer`, `npc_destination`, `rashid_position` | 1231 NPC (99.8 % con coordenadas), 13 527 ofertas, 161 destinos, 7 días de Rashid |
+| Imbuements | `imbuement`, `imbuement_material` | 72 imbuements, 144 materiales |
+| Ítems | `item`, `item_attribute`, `item_sound`, `item_store_offer`, `item_proficiency_perk`, `item_key` | 9628 ítems, 21 604 atributos |
+| Criaturas | `creature`, `creature_ability`, `creature_max_damage`, `creature_sound`, `creature_drop` | 2115 criaturas, 19 455 entradas de loot |
+| Hechizos | `spell` | 195 |
+| Misiones | `quest`, `quest_danger`, `quest_reward` | 369 misiones |
+| Casas | `house` (con `x/y/z`) | 995 (994 con coordenadas) |
+| Outfits y mounts | `outfit`, `outfit_quest`, `mount` | 136 outfits, 254 mounts |
+| Otros | `achievement`, `charm`, `book`, `world`, `game_update` | 585, 24, 1226, 292 y 701 |
+
+En total son unas 95 000 filas por versión. La generación tarda unos 3 minutos. La primera ejecución además resuelve unas 13 500 URLs de imagen (unos 4 minutos); en las siguientes solo se piden las de artículos editados.
+
+## Puesta en marcha
+
+1. **Crear la base en Turso** (una vez):
+
+   ```bash
+   turso auth login
+   turso db locations                              # elige la región más cercana a tu backend
+   turso group create tibia --location <código>
+   turso db create tibia-data --group tibia
+   turso db show tibia-data --url                  # -> TURSO_DATABASE_URL
+   turso db tokens create tibia-data               # -> TURSO_WRITE_TOKEN (solo para este job)
+   turso db tokens create tibia-data --read-only   # -> token del backend
+   ```
+
+   No hace falta crear tablas: el job aplica el esquema y sus migraciones en cada ejecución.
+
+2. **Agregar los secrets** en GitHub: **Settings → Secrets and variables → Actions → New repository secret**.
+
+   | Secret | Valor |
+   | --- | --- |
+   | `TURSO_DATABASE_URL` | La salida de `turso db show tibia-data --url` |
+   | `TURSO_WRITE_TOKEN` | La salida de `turso db tokens create tibia-data` |
+
+3. **Probar**: en **Actions → Publicar dataset semanal → Run workflow**, primero con `dry_run` marcado (genera y valida sin escribir) y luego sin marcar (publica).
+
+4. **Backend**: configura el token de solo lectura y lee siempre la versión de `active_dataset` (ver [Consultas para el backend](#consultas-para-el-backend)).
 
 ## Qué hace cada ejecución
 
-1. **Generar**: `tibiawikisql==9.0.0 generate --skip-images --skip-deprecated` con todas las categorías, en un SQLite temporal.
-2. **Transformar**: convierte ese SQLite a nuestro modelo (`src/tibia_pipeline/extract.py`). Si tibiawiki-sql renombra una columna, falla aquí con un mensaje claro.
-3. **Validar** (`validate.py`), antes de tocar Turso:
-   - aborta si hay menos de `MIN_NPCS`, si cae más de `MAX_DROP_RATIO` el número de NPCs o imbuements frente al dataset activo, si menos de `MIN_COORDINATE_RATIO` de los NPCs tiene coordenadas, si faltan posiciones de Rashid o hay ids duplicados;
-   - aborta también si cualquier tabla con 20 filas o más cae más de `MAX_DROP_RATIO` frente al dataset activo;
-   - corrige y avisa: coordenadas fuera del mapa (se guardan sin posición), filas que apuntan a ítems, criaturas, misiones u outfits inexistentes (se descartan).
-4. **URLs de imagen**: no se descarga ningún binario. Pide a la API de MediaWiki la URL real (`static.wikia.nocookie.net`) de `File:<título>.gif` (NPCs, ítems, criaturas, hechizos, mounts) y `File:<título>.png` (imbuements, charms), en lotes de 50. Solo vuelve a pedir las de artículos nuevos o editados, y todas cada `IMAGE_FULL_REFRESH_DAYS`.
-5. **Cargar y activar**: inserta todo con un `dataset_id` nuevo (`AAAAMMDDhhmmss` UTC) en estado `staging`, cuenta las filas en Turso y, si cuadran, cambia `active_dataset` con **una sola sentencia**. Si algo falla, borra la carga y la versión anterior sigue activa.
-6. **Limpiar**: conserva la activa y la anterior (`KEEP_DATASETS=2`) para poder volver atrás.
+1. **Esquema**: aplica las migraciones pendientes (`schema_migration`).
+2. **Generar**: `tibiawikisql==9.0.0 generate --skip-images --skip-deprecated` con todas las categorías, en un SQLite temporal.
+3. **Transformar** (`extract.py`): convierte ese SQLite a nuestro modelo. Si tibiawiki-sql renombra o quita una columna, falla aquí con un mensaje claro y no publica nada.
+4. **Validar** (`validate.py`), antes de escribir en Turso:
+   - **aborta** si hay menos de `MIN_NPCS` NPC, si menos de `MIN_COORDINATE_RATIO` de los NPC tiene coordenadas, si faltan posiciones de Rashid, si hay ids duplicados, o si el número de NPC, de imbuements o de filas de cualquier tabla con 20 filas o más cae más de `MAX_DROP_RATIO` frente a la versión activa;
+   - **corrige y avisa**: las coordenadas fuera del mapa se guardan como `NULL`, y las filas que apuntan a ítems, criaturas, misiones u outfits inexistentes se descartan.
+5. **URLs de imagen** (`images.py`): pide a la API de MediaWiki (`prop=imageinfo`, lotes de 50) la URL de `File:<título>.gif` (NPCs, ítems, criaturas, hechizos y mounts) y `File:<título>.png` (imbuements y charms). Reutiliza la caché `image_cache`, salvo para los artículos editados, y lo vuelve a pedir todo cada `IMAGE_FULL_REFRESH_DAYS`.
+6. **Cargar y activar** (`repository.py`): inserta todo con un `dataset_id` nuevo en estado `staging`, cuenta las filas en Turso, guarda los conteos en `dataset_table_count` y, si cuadran, cambia `active_dataset` con **una sola sentencia**.
+7. **Limpiar**: conserva la versión activa y la anterior (`KEEP_DATASETS=2`) y borra las más viejas.
 
-Ejecución en seco contra TibiaWiki (18 dic 2026), todas las categorías: 1231 NPC (99.8 % con coordenadas), 72 imbuements, 9628 ítems con 21 604 atributos, 2115 criaturas con 19 455 entradas de loot, 195 hechizos, 369 misiones, 995 casas, 136 outfits, 254 mounts, 585 achievements, 1226 libros, 292 mundos y 701 updates; unas 95 000 filas en total. La generación tarda unos 3 minutos. La primera vez hay que resolver unas 13 500 URLs de imagen (unos 4 minutos); después solo las de artículos editados.
+Códigos de salida: `0` publicado, `1` fallo (red, Turso, esquema de tibiawiki-sql u otra carga en curso), `2` validación fallida (no se publicó nada), `3` configuración inválida.
 
-Códigos de salida: `0` publicado, `1` fallo (red, Turso, esquema, otra carga en curso), `2` validación fallida (no se publicó nada), `3` configuración inválida.
+## Versiones del dataset
 
-## Crear la base en Turso
+Cada ejecución publica una **versión completa** con `dataset_id = AAAAMMDDhhmmss` (UTC); nunca se actualiza una versión publicada.
 
-```bash
-turso auth login
-turso db locations                                   # elige la región más cercana a tu backend
-turso group create tibia --location <código>
-turso db create tibia-data --group tibia
-turso db show tibia-data --url                       # -> TURSO_DATABASE_URL
-turso db tokens create tibia-data                    # -> TURSO_WRITE_TOKEN (solo para este job)
-turso db tokens create tibia-data --read-only        # -> para el backend
-```
-
-Las tablas las crea el propio job en su primera ejecución.
-
-## Ejecución semanal en GitHub Actions (actual)
-
-`.github/workflows/weekly.yml` corre el job los miércoles a las 12:00 UTC y también a mano desde **Actions → Publicar dataset semanal → Run workflow** (con la opción `dry_run` para solo validar). Usa `concurrency`, así que nunca corren dos publicaciones a la vez. Si falla, GitHub te avisa por correo y el dataset anterior sigue activo.
-
-Configura dos secrets en **Settings → Secrets and variables → Actions → New repository secret**:
-
-| Secret | Valor |
+| Estado (`dataset.status`) | Significado |
 | --- | --- |
-| `TURSO_DATABASE_URL` | La salida de `turso db show tibia-data --url` |
-| `TURSO_WRITE_TOKEN` | La salida de `turso db tokens create tibia-data` |
+| `staging` | Se está cargando. El backend nunca la lee |
+| `active` | La que apunta `active_dataset`. Hay exactamente una |
+| `retired` | La anterior, que se guarda para poder volver atrás |
 
-El workflow de CI (`ci.yml`) es otra cosa: corre los tests y construye la imagen en cada PR, sin token y sin tocar Turso.
+- **Por qué no sobrescribir**: la HTTP API de Turso no permite una transacción larga (ventana de 5 s). Con versiones, el backend nunca ve tablas a medias.
+- **Si algo falla** durante la carga, se borra la versión en `staging` y la activa no cambia.
+- **Volver atrás** a la versión anterior, a mano:
 
-## Alternativa: desplegar en Dokploy
+  ```sql
+  UPDATE active_dataset SET dataset_id = (SELECT max(id) FROM dataset WHERE status = 'retired') WHERE k = 1;
+  ```
 
-Usa una sola de las dos opciones para publicar: si activas Dokploy, desactiva el workflow semanal.
+- **Dos ejecuciones a la vez**: una carga en `staging` más reciente que `STAGING_LOCK_HOURS` bloquea otra (código 1). Las más viejas se consideran abandonadas y se borran.
 
-1. Crea un servicio **Compose** apuntando a este repo (usa `docker-compose.yml`).
-2. En sus variables de entorno pon `TURSO_DATABASE_URL` y `TURSO_WRITE_TOKEN` (ver `.env.example` para los opcionales).
-3. Despliega: el contenedor queda en espera (`idle`).
-4. En **Schedules** crea un job de tipo Compose sobre el servicio `pipeline`, comando `python -m tibia_pipeline run` y el cron que prefieras, por ejemplo `0 12 * * 3` (miércoles 12:00).
+## Configuración
 
-Dokploy ejecuta los schedules con `docker exec`, por eso el contenedor tiene que estar corriendo. Alternativa sin Dokploy: un cron del host con `docker compose run --rm pipeline run`.
+Todo se configura con variables de entorno (ver `.env.example`).
 
-## Ejecutar en local
+| Variable | Por defecto | Para qué |
+| --- | --- | --- |
+| `TURSO_DATABASE_URL` | obligatoria | URL de la base (`libsql://` o `https://`) |
+| `TURSO_WRITE_TOKEN` | obligatoria | Token con escritura |
+| `KEEP_DATASETS` | `2` | Versiones que se conservan, incluida la activa |
+| `MAX_DROP_RATIO` | `0.10` | Caída máxima por tabla frente a la versión activa |
+| `MIN_NPCS` | `1000` | Mínimo absoluto de NPC |
+| `MIN_COORDINATE_RATIO` | `0.95` | Proporción mínima de NPC con coordenadas |
+| `IMAGE_FULL_REFRESH_DAYS` | `30` | Cada cuánto se vuelven a pedir todas las URLs de imagen |
+| `STAGING_LOCK_HOURS` | `3` | Antigüedad a partir de la cual una carga en `staging` se considera abandonada |
+| `GENERATE_TIMEOUT_MINUTES` | `90` | Tiempo máximo de tibiawiki-sql |
+| `WORK_DIR` | `/tmp/tibia-pipeline` | Carpeta temporal del SQLite |
 
-```bash
-python -m venv .venv && . .venv/bin/activate
-pip install -e '.[dev]'
-pytest
+## Dónde se ejecuta
 
-# Genera y valida sin escribir en Turso (tarda: lee toda la wiki de NPCs, ítems e imbuements)
-python -m tibia_pipeline run --dry-run
-# Reutiliza un SQLite ya generado
-python -m tibia_pipeline run --db ./tibiawiki.db
-```
+Usa **una sola** de estas opciones para publicar.
 
-## Esquema (para el backend)
+### GitHub Actions (actual)
 
-Todas las tablas de datos llevan `dataset_id`. El backend lee siempre el de `active_dataset`.
+| Workflow | Cuándo | Qué hace |
+| --- | --- | --- |
+| `weekly.yml` "Publicar dataset semanal" | Miércoles 12:00 UTC y a mano (con la opción `dry_run`) | Ejecuta el job con los secrets. Usa `concurrency` para no solapar ejecuciones; si falla, GitHub avisa por correo |
+| `ci.yml` "CI" | Cada PR y cada push a `main` | Corre los tests y construye la imagen Docker. No usa token ni toca Turso |
 
-### Modelo entidad-relación
+### Dokploy (alternativa)
 
-Las relaciones son lógicas: se garantizan en el pipeline (validación + conteo de filas), no con `FOREIGN KEY` declaradas. Toda relación entre tablas de datos incluye también el `dataset_id`. El diagrama se genera con `python -m tibia_pipeline er` (un test comprueba que este README está al día).
+1. Crea un servicio **Compose** apuntando a este repo (`docker-compose.yml`) con `TURSO_DATABASE_URL` y `TURSO_WRITE_TOKEN` en sus variables.
+2. Despliega: el contenedor queda en espera (`idle`).
+3. En **Schedules**, crea un job de tipo Compose sobre el servicio `pipeline` con el comando `python -m tibia_pipeline run` y un cron, por ejemplo `0 12 * * 3`.
+4. Desactiva el workflow semanal de GitHub.
+
+Dokploy ejecuta los schedules con `docker exec`, por eso el contenedor tiene que estar corriendo. Sin Dokploy, sirve un cron del host con `docker compose run --rm pipeline run`.
+
+## Esquema y modelo ER
+
+Todas las tablas de datos llevan `dataset_id`. Las relaciones son lógicas: las garantiza el pipeline (validación + conteo de filas), no `FOREIGN KEY` declaradas, y toda relación entre tablas de datos incluye también el `dataset_id`. El diagrama se genera con `python -m tibia_pipeline er` y un test comprueba que este README está al día.
 
 Mapa de relaciones (solo claves):
 
@@ -760,18 +825,25 @@ erDiagram
 
 | Tabla | Contenido |
 | --- | --- |
-| `dataset` | Versión, estado (`staging`/`active`/`retired`), origen, conteos |
-| `active_dataset` | Una fila: el `dataset_id` vigente. Úsalo como `ETag` |
-| `npc` | id (article_id de la wiki), nombre, job, raza, ciudad, `x/y/z` absolutos o `NULL`, `image_url`, `wiki_url` |
-| `item` | Solo los ítems que aparecen en ofertas o materiales, con `image_url` |
+| `dataset`, `active_dataset` | Versiones y la vigente (úsala como `ETag`) |
+| `dataset_table_count` | Filas por tabla de cada versión (para validar caídas) |
+| `npc` | Nombre, job, raza, ciudad, `x/y/z` absolutos o `NULL`, `status` (`active`/`event`) |
 | `npc_offer` | `kind = 'sell'` el NPC vende, `'buy'` el NPC compra; `price` en `currency_item_id` (casi siempre Gold Coin) |
 | `npc_destination` | Viajes del NPC, precio y notas |
 | `rashid_position` | `day` 0 = lunes … 6 = domingo, ciudad, ubicación y `x/y/z` |
-| `imbuement` | Nombre, tier, tipo, categoría, efecto, slots, `image_url` |
-| `imbuement_material` | Ítem y cantidad que pide cada imbuement |
-| `image_cache` | Interna del job, el backend no la necesita |
+| `imbuement`, `imbuement_material` | Tier, tipo, efecto, slots y los ítems con su cantidad |
+| `item` y `item_*` | Todos los ítems con precio, peso, clase y tipo; atributos (clave/valor), sonidos, ofertas de la Store, perks de proficiency y llaves |
+| `creature` y `creature_*` | Vida, experiencia, armadura, resistencias (`modifier_*`), bestiary; habilidades, daño máximo, sonidos y loot con probabilidad |
+| `spell` | Palabras, maná, nivel, vocaciones, cooldowns |
+| `quest`, `quest_danger`, `quest_reward` | Requisitos, criaturas peligrosas e ítems de recompensa |
+| `house` | Ciudad, calle, tamaño, camas, renta y `x/y/z` |
+| `outfit`, `outfit_quest`, `mount` | Cosméticos y cómo se consiguen |
+| `achievement`, `charm`, `book`, `world`, `game_update` | Resto de categorías |
+| `image_cache`, `schema_migration` | Internas del job |
 
-Consultas de ejemplo:
+El detalle de las columnas de las tablas de categorías está en `src/tibia_pipeline/catalog.py`.
+
+## Consultas para el backend
 
 ```sql
 -- Versión vigente (ETag)
@@ -796,21 +868,78 @@ JOIN item it ON it.dataset_id = m.dataset_id AND it.id = m.item_id
 WHERE im.dataset_id = :ds
 ORDER BY im.type, im.tier, it.name;
 
+-- Dónde cae un ítem (loot)
+SELECT c.name, c.image_url, d.chance, d.min, d.max
+FROM creature_drop d
+JOIN creature c ON c.dataset_id = d.dataset_id AND c.id = d.creature_id
+WHERE d.dataset_id = :ds AND d.item_id = :item
+ORDER BY d.chance DESC;
+
+-- Quién compra y quién vende un ítem
+SELECT n.name, n.city, n.x, n.y, n.z, o.kind, o.price
+FROM npc_offer o
+JOIN npc n ON n.dataset_id = o.dataset_id AND n.id = o.npc_id
+WHERE o.dataset_id = :ds AND o.item_id = :item;
+
+-- Casas para dibujar en el mapa
+SELECT id, name, city, rent, size, beds, x, y, z FROM house WHERE dataset_id = :ds AND x IS NOT NULL;
+
 -- Rashid hoy (el backend calcula el día con el server save de Tibia)
 SELECT city, location, x, y, z FROM rashid_position WHERE dataset_id = :ds AND day = :day;
 ```
 
 ## Cambios de esquema (migraciones)
 
-`schema_migration` guarda qué versiones del esquema ya se aplicaron, y `DatasetRepository.ensure_schema` aplica las que falten al empezar cada ejecución. Cada migración es idempotente y **nunca borra tablas ni columnas**, así que los datos ya cargados siguen siendo válidos:
+`schema_migration` guarda qué versiones del esquema ya se aplicaron, y `DatasetRepository.ensure_schema` aplica las que falten al empezar cada ejecución. Cada migración es idempotente y **nunca borra tablas ni columnas**: los datos ya cargados siguen siendo válidos y no hace falta limpiar la base.
 
 | Versión | Qué agrega |
 | --- | --- |
-| 1 | NPCs, ofertas, destinos, Rashid, imbuements, ítems referenciados, caché de imágenes |
-| 2 | Columnas completas de `item`, las tablas de las demás categorías (ver `catalog.py`) y `dataset_table_count` |
+| 1 | NPCs, ofertas, destinos, Rashid, imbuements, ítems referenciados y caché de imágenes |
+| 2 | Columnas completas de `item`, las tablas del resto de categorías (`catalog.py`) y `dataset_table_count` |
 
-Para un cambio nuevo: agrega `_migration_3` en `repository.py` y súmala a la lista de `ensure_schema`. No edites una migración ya publicada.
+Para un cambio nuevo, agrega `_migration_3` en `repository.py` y súmala a la lista de `ensure_schema`. No edites una migración ya publicada.
+
+## Desarrollo
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -e '.[dev]'
+pytest
+
+python -m tibia_pipeline run --dry-run          # genera y valida sin escribir en Turso (~3 min)
+python -m tibia_pipeline run --db ./tibiawiki.db  # reutiliza un SQLite ya generado
+python -m tibia_pipeline er [--keys-only]       # imprime el diagrama ER
+```
+
+| Módulo | Responsabilidad |
+| --- | --- |
+| `config.py` | Lee y valida las variables de entorno |
+| `generate.py` | Ejecuta tibiawiki-sql |
+| `extract.py` | SQLite de tibiawiki-sql → modelo propio; comprueba columnas |
+| `catalog.py` | Describe las tablas espejo (columnas, imagen, referencias) |
+| `validate.py` | Reglas de publicación, sin red ni base de datos |
+| `images.py` | URLs de imagen con caché y reintentos |
+| `turso.py` | Cliente de la HTTP API de Turso (`/v2/pipeline`) |
+| `repository.py` | Esquema, migraciones, carga, activación y limpieza |
+| `pipeline.py` | Orquesta los pasos; todas las dependencias se inyectan |
+| `er.py` | Genera el diagrama ER |
+
+Los tests corren el SQL real contra SQLite (libSQL es compatible) y construyen el fixture con el esquema real de tibiawiki-sql 9.0.0.
+
+**Agregar o cambiar una tabla de categoría**: edita `catalog.py`, agrega la migración que cree la tabla o la columna, regenera el diagrama del README con `python -m tibia_pipeline er` y ajusta los tests.
+
+**Subir tibiawiki-sql**: está fijada en `pyproject.toml` porque la 9.0 renombró columnas. Al subirla, corre un `--dry-run`: si cambió alguna columna que usamos, `extract.py` lo dirá.
+
+## Problemas frecuentes
+
+| Síntoma | Causa y solución |
+| --- | --- |
+| Código 3, "TURSO_DATABASE_URL y TURSO_WRITE_TOKEN son obligatorias" | Faltan los secrets en el repo o en Dokploy |
+| "Turso rechazo el token (revisa TURSO_WRITE_TOKEN)" | Token vencido o de solo lectura: crea uno con `turso db tokens create tibia-data` |
+| Código 2 con "caída > 10 %" | La wiki cambió mucho o tibiawiki-sql dejó de parsear algo. Revisa el log; si el cambio es legítimo, sube `MAX_DROP_RATIO` para esa ejecución |
+| Código 1, "hay una carga en curso" | Otra ejecución está cargando. Espera, o pasa `STAGING_LOCK_HOURS` |
+| Código 1, "faltan ... columnas" | Cambió el esquema de tibiawiki-sql: actualiza `extract.py` o `catalog.py` |
 
 ## Licencia de los datos
 
-El contenido de TibiaWiki es [CC BY-SA 3.0](https://community.fandom.com/wiki/Help:Licensing): la API y la app tienen que citar TibiaWiki con un enlace. `wiki_url` va en cada fila para eso.
+El contenido de TibiaWiki es [CC BY-SA 3.0](https://community.fandom.com/wiki/Help:Licensing): la API y la app tienen que citar TibiaWiki con un enlace. Cada artículo lleva su `wiki_url` para eso.
