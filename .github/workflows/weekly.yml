@@ -1,0 +1,42 @@
+name: Publicar dataset semanal
+
+on:
+  schedule:
+    - cron: "0 12 * * 3"  # miercoles 12:00 UTC
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Solo generar y validar, sin escribir en Turso"
+        type: boolean
+        default: false
+
+# Nunca dos publicaciones a la vez; una nueva espera a que termine la anterior.
+concurrency:
+  group: publish-dataset
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install .
+      - name: Ejecutar pipeline
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_WRITE_TOKEN: ${{ secrets.TURSO_WRITE_TOKEN }}
+          WORK_DIR: ${{ runner.temp }}/tibia-pipeline
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            python -m tibia_pipeline run --dry-run
+          else
+            python -m tibia_pipeline run
+          fi

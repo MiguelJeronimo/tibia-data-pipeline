@@ -31,7 +31,22 @@ turso db tokens create tibia-data --read-only        # -> para el backend
 
 Las tablas las crea el propio job en su primera ejecución.
 
-## Desplegar en Dokploy
+## Ejecución semanal en GitHub Actions (actual)
+
+`.github/workflows/weekly.yml` corre el job los miércoles a las 12:00 UTC y también a mano desde **Actions → Publicar dataset semanal → Run workflow** (con la opción `dry_run` para solo validar). Usa `concurrency`, así que nunca corren dos publicaciones a la vez. Si falla, GitHub te avisa por correo y el dataset anterior sigue activo.
+
+Configura dos secrets en **Settings → Secrets and variables → Actions → New repository secret**:
+
+| Secret | Valor |
+| --- | --- |
+| `TURSO_DATABASE_URL` | La salida de `turso db show tibia-data --url` |
+| `TURSO_WRITE_TOKEN` | La salida de `turso db tokens create tibia-data` |
+
+El workflow de CI (`ci.yml`) es otra cosa: corre los tests y construye la imagen en cada PR, sin token y sin tocar Turso.
+
+## Alternativa: desplegar en Dokploy
+
+Usa una sola de las dos opciones para publicar: si activas Dokploy, desactiva el workflow semanal.
 
 1. Crea un servicio **Compose** apuntando a este repo (usa `docker-compose.yml`).
 2. En sus variables de entorno pon `TURSO_DATABASE_URL` y `TURSO_WRITE_TOKEN` (ver `.env.example` para los opcionales).
