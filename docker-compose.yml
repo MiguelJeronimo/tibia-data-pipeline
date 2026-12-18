@@ -1,0 +1,23 @@
+# Para Dokploy: crea un servicio "Compose" con este archivo y, en Schedules, un job de tipo Compose
+# sobre el servicio `pipeline` con el comando `python -m tibia_pipeline run` y el cron que quieras
+# (por ejemplo `0 12 * * 3`). Dokploy ejecuta el job con docker exec, por eso el contenedor se queda
+# en espera con `idle`.
+services:
+  pipeline:
+    build: .
+    command: ["idle"]
+    restart: unless-stopped
+    environment:
+      TURSO_DATABASE_URL: ${TURSO_DATABASE_URL:?falta TURSO_DATABASE_URL}
+      TURSO_WRITE_TOKEN: ${TURSO_WRITE_TOKEN:?falta TURSO_WRITE_TOKEN}
+      KEEP_DATASETS: ${KEEP_DATASETS:-2}
+      MAX_DROP_RATIO: ${MAX_DROP_RATIO:-0.10}
+      MIN_NPCS: ${MIN_NPCS:-1000}
+      MIN_COORDINATE_RATIO: ${MIN_COORDINATE_RATIO:-0.95}
+      IMAGE_FULL_REFRESH_DAYS: ${IMAGE_FULL_REFRESH_DAYS:-30}
+    tmpfs:
+      - /tmp:size=512m
+    deploy:
+      resources:
+        limits:
+          memory: 1g

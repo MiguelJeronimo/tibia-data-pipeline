@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tibia-data-pipeline"
+version = "0.1.0"
+description = "Genera desde TibiaWiki un dataset versionado de NPCs e imbuements y lo publica en Turso."
+requires-python = ">=3.12"
+license = { text = "MIT" }
+dependencies = [
+    # Fijado a proposito: la 9.0 renombro columnas. Subirlo solo junto con los tests de extract.
+    "tibiawikisql==9.0.0",
+    "requests>=2.32,<3",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
