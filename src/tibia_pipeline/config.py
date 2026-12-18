@@ -17,8 +17,8 @@ class Settings:
     turso_token: str
     keep_datasets: int = 2
     max_drop_ratio: float = 0.10
-    min_npcs: int = 100
-    min_coordinate_ratio: float = 0.70
+    min_npcs: int = 1000
+    min_coordinate_ratio: float = 0.95
     image_full_refresh_days: int = 30
     staging_lock_hours: int = 3
     generate_timeout_minutes: int = 90
@@ -59,8 +59,8 @@ class Settings:
             turso_token=token,
             keep_datasets=_int("KEEP_DATASETS", 2),
             max_drop_ratio=_float("MAX_DROP_RATIO", 0.10),
-            min_npcs=_int("MIN_NPCS", 100),
-            min_coordinate_ratio=_float("MIN_COORDINATE_RATIO", 0.70),
+            min_npcs=_int("MIN_NPCS", 1000),
+            min_coordinate_ratio=_float("MIN_COORDINATE_RATIO", 0.95),
             image_full_refresh_days=_int("IMAGE_FULL_REFRESH_DAYS", 30),
             staging_lock_hours=_int("STAGING_LOCK_HOURS", 3),
             generate_timeout_minutes=_int("GENERATE_TIMEOUT_MINUTES", 90),

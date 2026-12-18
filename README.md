@@ -13,6 +13,8 @@ Job semanal que lee TibiaWiki con [tibiawiki-sql](https://github.com/Galarzaa90/
 5. **Cargar y activar**: inserta todo con un `dataset_id` nuevo (`AAAAMMDDhhmmss` UTC) en estado `staging`, cuenta las filas en Turso y, si cuadran, cambia `active_dataset` con **una sola sentencia**. Si algo falla, borra la carga y la versión anterior sigue activa.
 6. **Limpiar**: conserva la activa y la anterior (`KEEP_DATASETS=2`) para poder volver atrás.
 
+Ejecución en seco contra TibiaWiki (18 dic 2026): 1231 NPC (34 de evento), 99.8 % con coordenadas y ninguna fuera del mapa, 72 imbuements con 1 a 3 materiales, 2553 ítems referenciados y 13 527 ofertas. La generación tardó 97 s; resolver las 3856 URLs de imagen desde cero, 67 s (14 archivos no existen en la wiki y quedan en `NULL`).
+
 Códigos de salida: `0` publicado, `1` fallo (red, Turso, esquema, otra carga en curso), `2` validación fallida (no se publicó nada), `3` configuración inválida.
 
 ## Crear la base en Turso
