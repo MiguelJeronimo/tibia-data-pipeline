@@ -9,8 +9,12 @@ from typing import Protocol
 
 log = logging.getLogger(__name__)
 
-# items es obligatoria: las ofertas de NPC y los materiales de imbuement se enlazan contra ella.
-KEEP_CATEGORIES = ("npcs", "items", "imbuements")
+# Todas las categorias de tibiawiki-sql 9.0.0 (sin imagenes: solo guardamos URLs).
+# items es obligatoria: ofertas, materiales, loot y recompensas se enlazan contra ella.
+KEEP_CATEGORIES = (
+    "achievements", "spells", "items", "creatures", "books", "keys", "npcs", "imbuements", "quests",
+    "houses", "charms", "outfits", "worlds", "mounts", "updates",
+)
 
 
 class SnapshotSource(Protocol):

@@ -61,6 +61,13 @@ class _NoDatabase:
         raise RuntimeError("--dry-run no deberia tocar la base de datos")
 
 
+def _er(args: argparse.Namespace) -> int:
+    from .er import mermaid
+
+    sys.stdout.write(mermaid(keys_only=args.keys_only))
+    return EXIT_OK
+
+
 def _idle(_: argparse.Namespace) -> int:
     """Mantiene vivo el contenedor para que Dokploy ejecute `run` con su Schedule (docker exec)."""
     stop = False
@@ -85,6 +92,9 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--db", help="usar un SQLite de tibiawiki-sql ya generado en lugar de generarlo")
     run.add_argument("--dry-run", action="store_true", help="genera y valida sin escribir en Turso")
     run.set_defaults(func=_run)
+    er = sub.add_parser("er", help="imprime el diagrama entidad-relacion (Mermaid) del esquema")
+    er.add_argument("--keys-only", action="store_true", help="solo columnas PK/FK")
+    er.set_defaults(func=_er)
     idle = sub.add_parser("idle", help="no hace nada; mantiene el contenedor vivo para Dokploy")
     idle.set_defaults(func=_idle)
     args = parser.parse_args(argv)
