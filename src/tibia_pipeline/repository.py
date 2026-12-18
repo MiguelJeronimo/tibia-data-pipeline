@@ -6,12 +6,14 @@ El backend solo debe leer filas cuyo dataset_id sea el de `active_dataset`. Mien
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from .catalog import ITEM_V1_COLUMNS, MIRRORS, MIRRORS_BY_NAME
 from .domain import CachedImage, DatasetStats, WikiSnapshot, wiki_url
 from .turso import SqlExecutor, Statement
 
+# Version 1 del esquema (dic 2026). No se edita: los cambios van en migraciones nuevas (ver MIGRATIONS).
 SCHEMA: tuple[str, ...] = (
     """CREATE TABLE IF NOT EXISTS dataset (
         id              INTEGER PRIMARY KEY,
@@ -114,9 +116,16 @@ SCHEMA: tuple[str, ...] = (
     )""",
 )
 
-DATA_TABLES = ("npc", "item", "npc_offer", "npc_destination", "rashid_position", "imbuement", "imbuement_material")
+CORE_TABLES = ("npc", "npc_offer", "npc_destination", "rashid_position", "imbuement", "imbuement_material")
+DATA_TABLES = CORE_TABLES + tuple(m.name for m in MIRRORS)  # todas llevan dataset_id
 
-ROWS_PER_STATEMENT = 100  # 100 filas x <= 17 columnas: muy por debajo del limite de parametros de SQLite
+MIGRATIONS_TABLE = """CREATE TABLE IF NOT EXISTS schema_migration (
+    version    INTEGER PRIMARY KEY,
+    applied_at TEXT NOT NULL
+)"""
+
+MAX_PARAMS_PER_STATEMENT = 2000  # muy por debajo del limite de SQLite (32766) y del tamano de peticion
+MAX_ROWS_PER_STATEMENT = 100
 STATEMENTS_PER_REQUEST = 10
 
 
@@ -130,8 +139,9 @@ def _insert_statements(
     rows = list(rows)
     out = []
     placeholder = "(" + ", ".join("?" for _ in columns) + ")"
-    for start in range(0, len(rows), ROWS_PER_STATEMENT):
-        chunk = rows[start:start + ROWS_PER_STATEMENT]
+    per_stmt = max(1, min(MAX_ROWS_PER_STATEMENT, MAX_PARAMS_PER_STATEMENT // len(columns)))
+    for start in range(0, len(rows), per_stmt):
+        chunk = rows[start:start + per_stmt]
         sql = f"{verb} INTO {table} ({', '.join(columns)}) VALUES " + ", ".join(placeholder for _ in chunk)
         out.append(Statement(sql, tuple(v for row in chunk for v in row)))
     return out
@@ -148,14 +158,57 @@ class DatasetRepository:
     def _query(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         return self._db.execute_many([Statement(sql, tuple(args))])[0].dicts()
 
-    def ensure_schema(self) -> None:
+    # --- Esquema y migraciones -------------------------------------------------------------------
+    # Cada migracion es idempotente (IF NOT EXISTS, o comprueba antes de ALTER), asi que una que fallo a
+    # medias se puede repetir. Nunca se borran tablas ni columnas: los datos ya cargados siguen validos.
+
+    def ensure_schema(self, now: datetime | None = None) -> list[int]:
+        self._run([Statement(MIGRATIONS_TABLE)])
+        done = {r["version"] for r in self._query("SELECT version FROM schema_migration")}
+        applied = []
+        for version, migrate in ((1, self._migration_1), (2, self._migration_2)):
+            if version in done:
+                continue
+            migrate()
+            self._run([Statement(
+                "INSERT INTO schema_migration (version, applied_at) VALUES (?, ?)",
+                (version, (now or datetime.now(UTC)).isoformat()),
+            )])
+            applied.append(version)
+        return applied
+
+    def _migration_1(self) -> None:
+        """NPCs, ofertas, destinos, Rashid, imbuements, items referenciados y cache de imagenes."""
         self._run([Statement(s) for s in SCHEMA])
+
+    def _migration_2(self) -> None:
+        """Todas las categorias de TibiaWiki: item completo + tablas espejo + conteos por tabla."""
+        item = MIRRORS_BY_NAME["item"]
+        existing = {r["name"] for r in self._query("SELECT name FROM pragma_table_info('item')")}
+        add = [
+            Statement(f"ALTER TABLE item ADD COLUMN {d}")
+            for d in item.target_column_defs()
+            if d.split()[0] not in existing and d.split()[0] not in ITEM_V1_COLUMNS
+        ]
+        create = [Statement(sql) for m in MIRRORS if m.name != "item" for sql in m.ddl()]
+        create.append(Statement(
+            """CREATE TABLE IF NOT EXISTS dataset_table_count (
+        dataset_id INTEGER NOT NULL,
+        table_name TEXT NOT NULL,
+        rows       INTEGER NOT NULL,
+        PRIMARY KEY (dataset_id, table_name)
+    )"""
+        ))
+        self._run(add + create)
 
     def active_stats(self) -> DatasetStats | None:
         rows = self._query(
             "SELECT d.id, d.npc_count, d.imbuement_count FROM active_dataset a JOIN dataset d ON d.id = a.dataset_id"
         )
-        return DatasetStats(**rows[0]) if rows else None
+        if not rows:
+            return None
+        counts = self._query("SELECT table_name, rows FROM dataset_table_count WHERE dataset_id = ?", rows[0]["id"])
+        return DatasetStats(**rows[0], table_counts={r["table_name"]: r["rows"] for r in counts})
 
     def load_image_cache(self) -> dict[str, CachedImage]:
         rows = self._query("SELECT file_name, url, article_edited_at, resolved_at FROM image_cache")
@@ -205,10 +258,6 @@ class DatasetRepository:
             ),
         )
         stmts += _insert_statements(
-            "item", ("dataset_id", "id", "title", "name", "image_url", "wiki_url"),
-            ((d, i.id, i.title, i.name, image_urls.get(i.image_file), wiki_url(i.title)) for i in s.items),
-        )
-        stmts += _insert_statements(
             "npc_offer", ("dataset_id", "npc_id", "item_id", "kind", "price", "currency_item_id"),
             ((d, o.npc_id, o.item_id, o.kind, o.price, o.currency_item_id) for o in s.offers),
         )
@@ -234,7 +283,26 @@ class DatasetRepository:
             "imbuement_material", ("dataset_id", "imbuement_id", "item_id", "amount"),
             ((d, m.imbuement_id, m.item_id, m.amount) for m in s.materials),
         )
+        for table in MIRRORS:
+            cols = table.target_columns
+            base = tuple(c for c in cols if c not in ("wiki_url", "image_url"))
+            stmts += _insert_statements(
+                table.name, ("dataset_id", *cols),
+                (
+                    (d, *(r[c] for c in base),
+                     *((wiki_url(r["title"]),) if table.is_article else ()),
+                     *((image_urls.get(f"{r['title']}{table.image_ext}"),) if table.is_article and table.image_ext else ()))
+                    for r in s.mirrors.get(table.name, ())
+                ),
+            )
         self._run(stmts)
+
+    def save_counts(self, dataset_id: int, counts: Mapping[str, int]) -> None:
+        self._run(_insert_statements(
+            "dataset_table_count", ("dataset_id", "table_name", "rows"),
+            ((dataset_id, t, n) for t, n in counts.items()),
+            verb="INSERT OR REPLACE",
+        ))
 
     def count_rows(self, dataset_id: int) -> dict[str, int]:
         sql = " UNION ALL ".join(f"SELECT '{t}' AS t, COUNT(*) AS n FROM {t} WHERE dataset_id = ?" for t in DATA_TABLES)
@@ -256,7 +324,7 @@ class DatasetRepository:
         ])
 
     def discard(self, dataset_id: int) -> None:
-        stmts = [Statement(f"DELETE FROM {t} WHERE dataset_id = ?", (dataset_id,)) for t in DATA_TABLES]
+        stmts = [Statement(f"DELETE FROM {t} WHERE dataset_id = ?", (dataset_id,)) for t in (*DATA_TABLES, "dataset_table_count")]
         stmts.append(Statement("DELETE FROM dataset WHERE id = ? AND status = 'staging'", (dataset_id,)))
         self._run(stmts)
 
@@ -265,7 +333,7 @@ class DatasetRepository:
         rows = self._query("SELECT id FROM dataset WHERE status = 'retired' ORDER BY id DESC")
         doomed = [r["id"] for r in rows][max(keep - 1, 0):]
         for old in doomed:
-            stmts = [Statement(f"DELETE FROM {t} WHERE dataset_id = ?", (old,)) for t in DATA_TABLES]
+            stmts = [Statement(f"DELETE FROM {t} WHERE dataset_id = ?", (old,)) for t in (*DATA_TABLES, "dataset_table_count")]
             stmts.append(Statement("DELETE FROM dataset WHERE id = ?", (old,)))
             self._run(stmts)
         return doomed

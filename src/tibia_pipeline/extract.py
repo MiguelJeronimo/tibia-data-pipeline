@@ -7,10 +7,10 @@ from collections.abc import Iterable
 from contextlib import closing
 from pathlib import Path
 
+from .catalog import MIRRORS, RENAMES, MirrorTable
 from .domain import (
     Imbuement,
     ImbuementMaterial,
-    Item,
     Npc,
     NpcDestination,
     NpcOffer,
@@ -29,11 +29,12 @@ REQUIRED_COLUMNS: dict[str, set[str]] = {
     "npc_offer_sell": {"npc_id", "item_id", "value", "currency_id"},
     "npc_destination": {"npc_id", "name", "price", "notes"},
     "rashid_position": {"day", "city", "location", "x", "y", "z"},
-    "item": {"article_id", "title", "name", "timestamp"},
     "imbuement": {"article_id", "title", "name", "tier", "type", "category", "effect", "slots", "version", "status", "timestamp"},
     "imbuement_material": {"imbuement_id", "item_id", "amount"},
     "database_info": {"key", "value"},
 }
+for _m in MIRRORS:
+    REQUIRED_COLUMNS.setdefault(_m.name, set()).update(_m.source_columns)
 
 
 class SchemaMismatch(RuntimeError):
@@ -139,21 +140,26 @@ def _read(conn: sqlite3.Connection) -> WikiSnapshot:
         if r["imbuement_id"] in imbuement_ids and r["item_id"] is not None
     )
 
-    referenced = {o.item_id for o in offers} | {o.currency_item_id for o in offers} | {m.item_id for m in materials}
-    items = tuple(
-        Item(r["article_id"], r["title"], r["name"] or r["title"], r["timestamp"])
-        for r in conn.execute("SELECT article_id, title, name, timestamp FROM item ORDER BY article_id")
-        if r["article_id"] in referenced
-    )
-
     return WikiSnapshot(
         source=f"tibiawiki-sql {info.get('version', '?')}",
         generated_at=info.get("generate_time", ""),
         npcs=npcs,
-        items=items,
         offers=tuple(offers),
         destinations=destinations,
         rashid=rashid,
         imbuements=imbuements,
         materials=materials,
+        mirrors={m.name: _read_mirror(conn, m) for m in MIRRORS},
     )
+
+
+def _read_mirror(conn: sqlite3.Connection, table: MirrorTable) -> tuple[dict, ...]:
+    order = " ORDER BY article_id" if table.is_article else " ORDER BY rowid"
+    rows = conn.execute(f"SELECT {', '.join(table.source_columns)} FROM {table.name}{order}")
+    out = []
+    for r in rows:
+        row = {RENAMES.get(k, k): r[k] for k in r.keys()}
+        if table.is_article and "name" in row and not row["name"]:
+            row["name"] = row["title"]  # algunas paginas no rellenan 'name'
+        out.append(row)
+    return tuple(out)

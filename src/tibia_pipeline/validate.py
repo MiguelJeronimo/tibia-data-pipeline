@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 
+from .catalog import MIRRORS
 from .config import Settings
 from .domain import DatasetStats, Position, WikiSnapshot
 
@@ -74,7 +75,7 @@ def validate(snapshot: WikiSnapshot, previous: DatasetStats | None, settings: Se
         errors.append("no hay imbuements")
 
     # Referencias rotas: se descartan las filas sueltas en lugar de tumbar toda la publicacion.
-    item_ids = {i.id for i in snapshot.items}
+    item_ids = snapshot.ids("item")
     offers = tuple(o for o in snapshot.offers if o.item_id in item_ids and o.currency_item_id in item_ids)
     if dropped := len(snapshot.offers) - len(offers):
         warnings.append(f"{dropped} ofertas apuntan a items inexistentes y se descartan")
@@ -85,5 +86,30 @@ def validate(snapshot: WikiSnapshot, previous: DatasetStats | None, settings: Se
     if without := [i.name for i in snapshot.imbuements if i.id not in with_materials]:
         warnings.append(f"{len(without)} imbuements sin materiales: {', '.join(without[:10])}")
 
-    cleaned = replace(snapshot, npcs=tuple(npcs), offers=offers, materials=materials)
+    mirrors = dict(snapshot.mirrors)
+    ids = {m.name: snapshot.ids(m.name) for m in MIRRORS if m.is_article}
+    for m in MIRRORS:
+        rows = mirrors.get(m.name, ())
+        if m.is_article and len({r["id"] for r in rows}) != len(rows):
+            errors.append(f"hay ids de {m.name} duplicados")
+        if not m.refs:
+            continue
+        kept = tuple(
+            r for r in rows
+            if all(r[col] is None or r[col] in ids[target] for col, target in m.refs.items())
+        )
+        if dropped := len(rows) - len(kept):
+            warnings.append(f"{m.name}: {dropped} filas apuntan a registros inexistentes y se descartan")
+        mirrors[m.name] = kept
+
+    # Caida brusca en cualquier tabla con volumen (>= 20 filas en el dataset activo): algo se rompio al parsear.
+    if previous is not None:
+        for table, old in previous.table_counts.items():
+            if table in ("npc", "imbuement") or old < 20:
+                continue  # npc e imbuement ya se revisan arriba
+            new = len(mirrors.get(table, ())) if table in mirrors else None
+            if new is not None and new < old * (1 - settings.max_drop_ratio):
+                errors.append(f"{table}: {new} filas frente a {old} del dataset activo (caida > {settings.max_drop_ratio:.0%})")
+
+    cleaned = replace(snapshot, npcs=tuple(npcs), offers=offers, materials=materials, mirrors=mirrors)
     return ValidationResult(cleaned, errors, warnings)

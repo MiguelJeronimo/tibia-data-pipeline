@@ -23,9 +23,15 @@ def test_zero_coordinates_mean_no_position(tmp_path):
     assert s.npcs[0].position is None
 
 
-def test_only_referenced_items_are_kept(wiki_db):
+def test_all_items_and_mirror_tables_are_read(wiki_db):
     s = extract(wiki_db)
-    assert {i.id for i in s.items} == {1, 2, 3, 4}  # 5 no lo usa nadie
+    assert s.ids("item") == {1, 2, 3, 4, 5}
+    vampire = s.mirrors["creature"][0]
+    assert (vampire["id"], vampire["hitpoints"], vampire["modifier_fire"]) == (700, 475, 110)
+    assert "article_id" not in vampire and vampire["wiki_edited_at"].startswith("2026-12-01")
+    assert len(s.mirrors["creature_drop"]) == 3
+    assert s.mirrors["house"][0]["x"] == 32666
+    assert s.mirrors["world"] == ()  # categoria vacia: se crea la tabla pero sin filas
 
 
 def test_offers_destinations_imbuements_and_rashid(wiki_db):

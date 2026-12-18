@@ -1,8 +1,9 @@
 """Modelo del dataset que se publica. Inmutable y sin dependencias de I/O."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import quote
 
 WIKI_BASE_URL = "https://tibia.fandom.com/wiki/"
@@ -33,18 +34,6 @@ class Npc:
     position: Position | None
     version: str | None
     status: str  # active, event... (los deprecated ya los descarta tibiawiki-sql)
-    wiki_edited_at: str
-
-    @property
-    def image_file(self) -> str:
-        return f"{self.title}.gif"
-
-
-@dataclass(frozen=True, slots=True)
-class Item:
-    id: int
-    title: str
-    name: str
     wiki_edited_at: str
 
     @property
@@ -112,12 +101,16 @@ class WikiSnapshot:
     source: str
     generated_at: str
     npcs: tuple[Npc, ...]
-    items: tuple[Item, ...]  # solo los referenciados por ofertas o materiales
     offers: tuple[NpcOffer, ...]
     destinations: tuple[NpcDestination, ...]
     rashid: tuple[RashidPosition, ...]
     imbuements: tuple[Imbuement, ...]
     materials: tuple[ImbuementMaterial, ...]
+    # Tablas espejo (catalog.MIRRORS): nombre -> filas con las columnas destino (sin dataset_id).
+    mirrors: Mapping[str, tuple[Mapping[str, Any], ...]] = field(default_factory=dict)
+
+    def ids(self, table: str) -> set[int]:
+        return {r["id"] for r in self.mirrors.get(table, ())}
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +118,7 @@ class DatasetStats:
     id: int
     npc_count: int
     imbuement_count: int
+    table_counts: Mapping[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

@@ -75,6 +75,26 @@ def build_wiki_db(path: Path, *, npc_count: int = 3, bad_coords: bool = False) -
         "INSERT INTO imbuement_material (imbuement_id, item_id, amount) VALUES (?, ?, ?)",
         [(500, 3, 25), (500, 4, 15)],
     )
+    conn.execute(
+        "INSERT INTO creature (article_id, title, name, hitpoints, experience, modifier_fire, status, timestamp)"
+        " VALUES (700, 'Vampire', 'Vampire', 475, 305, 110, 'active', ?)", (ts,))
+    conn.executemany(
+        "INSERT INTO creature_drop (creature_id, item_id, chance, min, max) VALUES (?, ?, ?, ?, ?)",
+        [(700, 3, 7.5, 1, 1), (700, 1, 99.0, 1, 60), (700, 999, 1.0, 1, 1)],  # 999 no existe
+    )
+    conn.execute("INSERT INTO creature_ability (creature_id, name, effect, element) VALUES (700, 'Melee', '0-150', 'physical')")
+    conn.execute(
+        "INSERT INTO quest (article_id, title, name, level_required, status, timestamp)"
+        " VALUES (800, 'Vampire Shield Quest', 'Vampire Shield Quest', 60, 'active', ?)", (ts,))
+    conn.execute("INSERT INTO quest_danger (quest_id, creature_id) VALUES (800, 700)")
+    conn.execute("INSERT INTO quest_reward (quest_id, item_id) VALUES (800, 2)")
+    conn.execute(
+        "INSERT INTO house (article_id, house_id, title, name, city, rent, size, x, y, z, status, timestamp)"
+        " VALUES (900, 2801, 'Ab''Dendriel Clanhall', 'Ab''Dendriel Clanhall', 'Ab''Dendriel', 50000, 300,"
+        " 32666, 31651, 7, 'active', ?)", (ts,))
+    conn.execute(
+        "INSERT INTO mount (article_id, title, name, speed, status, timestamp) VALUES (950, 'Widow Queen', 'Widow Queen', 10, 'active', ?)",
+        (ts,))
     from tibiawikisql.models.npc import rashid_positions
     for p in rashid_positions:
         conn.execute(

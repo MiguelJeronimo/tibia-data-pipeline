@@ -62,8 +62,9 @@ def test_images_are_reused_on_next_run(wiki_db):
     p, _ = make(wiki_db, ex)
     p.clock = lambda: NOW.replace(minute=5)
     second = p.run()
-    assert first.images_resolved == 8  # 3 NPC + 4 items + 1 imbuement
-    assert second.images_resolved == 0 and second.images_reused == 8
+    # 3 NPC + 1 imbuement + 5 items + 1 criatura + 1 mount (quest y house no tienen imagen)
+    assert first.images_resolved == 11
+    assert second.images_resolved == 0 and second.images_reused == 11
 
 
 def test_invalid_snapshot_never_touches_data_tables(tmp_path):
@@ -104,9 +105,50 @@ def test_dry_run_writes_nothing(wiki_db):
     assert ex.requests == 0
 
 
-def test_generator_keeps_only_needed_categories(tmp_path):
+def test_generator_includes_every_category_without_images(tmp_path):
+    from tibiawikisql.generation import CATEGORIES
+    from tibia_pipeline.generate import KEEP_CATEGORIES
     cmd = build_command(tmp_path / "x.db")
-    skipped = {cmd[i + 1] for i, a in enumerate(cmd) if a == "--skip-category"}
-    assert {"npcs", "items", "imbuements"}.isdisjoint(skipped)
-    assert {"creatures", "spells", "achievements"} <= skipped
+    assert "--skip-category" not in cmd
+    assert set(KEEP_CATEGORIES) == set(CATEGORIES)
     assert "--skip-images" in cmd and "--skip-deprecated" in cmd
+
+
+def test_all_categories_are_published_with_urls(wiki_db):
+    p, ex = make(wiki_db)
+    report = p.run()
+    assert q(ex, "SELECT name, hitpoints, image_url, wiki_url FROM creature") == [
+        ("Vampire", 475, "https://static.wikia.nocookie.net/Vampire.gif", "https://tibia.fandom.com/wiki/Vampire")]
+    # Donde cae un item: loot con probabilidad
+    assert q(ex, """SELECT c.name, d.chance FROM creature_drop d
+                    JOIN creature c ON c.dataset_id = d.dataset_id AND c.id = d.creature_id
+                    WHERE d.item_id = 3""") == [("Vampire", 7.5)]
+    assert q(ex, "SELECT name, x, y, z FROM house") == [("Ab'Dendriel Clanhall", 32666, 31651, 7)]
+    assert q(ex, "SELECT COUNT(*) FROM item")[0][0] == 5
+    assert report.counts["creature_drop"] == 2
+    counts = dict(q(ex, "SELECT table_name, rows FROM dataset_table_count WHERE dataset_id = ?", report.dataset_id))
+    assert counts["item"] == 5 and counts["world"] == 0
+
+
+def test_existing_v1_database_is_migrated_without_losing_data(wiki_db):
+    """Simula una base creada por la version anterior con un dataset ya activo."""
+    from tibia_pipeline.repository import SCHEMA
+    ex = SqliteExecutor()
+    for sql in SCHEMA:
+        ex.conn.execute(sql)
+    ex.conn.execute("INSERT INTO dataset VALUES (1, 'active', 'tibiawiki-sql 9.0.0', 'x', 'x', 'x', 3, 1)")
+    ex.conn.execute("INSERT INTO active_dataset VALUES (1, 1)")
+    ex.conn.execute("INSERT INTO item (dataset_id, id, title, name, image_url, wiki_url) VALUES (1, 2, 'Rope', 'rope', NULL, 'w')")
+
+    report = make(wiki_db, ex)[0].run()
+
+    assert q(ex, "SELECT version FROM schema_migration ORDER BY version") == [(1,), (2,)]
+    assert q(ex, "SELECT dataset_id FROM active_dataset") == [(report.dataset_id,)]
+    # El dataset viejo se conserva como 'retired' (KEEP_DATASETS=2) y su item sigue ahi, con columnas nuevas en NULL
+    assert q(ex, "SELECT id, status FROM dataset ORDER BY id") == [(1, "retired"), (report.dataset_id, "active")]
+    assert q(ex, "SELECT title, weight FROM item WHERE dataset_id = 1") == [("Rope", None)]
+    # Volver a correr no repite migraciones
+    p, _ = make(wiki_db, ex)
+    p.clock = lambda: NOW.replace(minute=30)
+    p.run()
+    assert q(ex, "SELECT COUNT(*) FROM schema_migration")[0][0] == 2

@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from .catalog import MIRRORS
 from .config import Settings
 from .domain import Report, WikiSnapshot
 from .extract import extract
@@ -35,21 +36,24 @@ def dataset_id_for(now: datetime) -> int:
 def image_requests(s: WikiSnapshot) -> list[ImageRequest]:
     return (
         [ImageRequest(n.image_file, n.wiki_edited_at) for n in s.npcs]
-        + [ImageRequest(i.image_file, i.wiki_edited_at) for i in s.items]
         + [ImageRequest(i.image_file, i.wiki_edited_at) for i in s.imbuements]
+        + [
+            ImageRequest(f"{r['title']}{m.image_ext}", r["wiki_edited_at"])
+            for m in MIRRORS if m.is_article and m.image_ext
+            for r in s.mirrors.get(m.name, ())
+        ]
     )
 
 
 def expected_counts(s: WikiSnapshot) -> dict[str, int]:
     counts = {
         "npc": len(s.npcs),
-        "item": len(s.items),
         "npc_offer": len(s.offers),
         "npc_destination": len(s.destinations),
         "rashid_position": len(s.rashid),
         "imbuement": len(s.imbuements),
         "imbuement_material": len(s.materials),
-    }
+    } | {m.name: len(s.mirrors.get(m.name, ())) for m in MIRRORS}
     assert set(counts) == set(DATA_TABLES)
     return counts
 
@@ -67,7 +71,8 @@ class Pipeline:
         repo = self.repository
 
         if not dry_run:
-            repo.ensure_schema()
+            if applied := repo.ensure_schema(self.clock()):
+                log.info("Migraciones del esquema aplicadas: %s", applied)
         previous = None if dry_run else repo.active_stats()
         log.info("Dataset activo: %s", previous)
 
@@ -110,6 +115,7 @@ class Pipeline:
             loaded = repo.count_rows(dataset_id)
             if loaded != report.counts:
                 raise LoadMismatch(f"filas en Turso {loaded} != esperadas {report.counts}")
+            repo.save_counts(dataset_id, loaded)
             repo.activate(dataset_id, now)
         except BaseException:
             log.exception("Fallo la carga del dataset %s; se descarta y sigue activo el anterior", dataset_id)
