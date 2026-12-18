@@ -72,6 +72,119 @@ python -m tibia_pipeline run --db ./tibiawiki.db
 
 Todas las tablas de datos llevan `dataset_id`. El backend lee siempre el de `active_dataset`.
 
+### Modelo entidad-relación
+
+Las relaciones son lógicas: se garantizan en el pipeline (validación + conteo de filas), no con `FOREIGN KEY` declaradas. Toda relación entre tablas de datos incluye también el `dataset_id`.
+
+```mermaid
+erDiagram
+    dataset ||--o| active_dataset : "es la activa"
+    dataset ||--o{ npc : contiene
+    dataset ||--o{ item : contiene
+    dataset ||--o{ imbuement : contiene
+    dataset ||--|{ rashid_position : contiene
+    npc ||--o{ npc_offer : "compra/vende"
+    item ||--o{ npc_offer : "item ofrecido"
+    item ||--o{ npc_offer : "moneda (currency_item_id)"
+    npc ||--o{ npc_destination : "viaja a"
+    imbuement ||--|{ imbuement_material : requiere
+    item ||--o{ imbuement_material : "es material"
+
+    dataset {
+        INTEGER id PK "AAAAMMDDhhmmss UTC"
+        TEXT status "staging | active | retired"
+        TEXT source "tibiawiki-sql 9.0.0"
+        TEXT source_generated_at
+        TEXT created_at
+        TEXT activated_at
+        INTEGER npc_count
+        INTEGER imbuement_count
+    }
+    active_dataset {
+        INTEGER k PK "siempre 1"
+        INTEGER dataset_id FK
+    }
+    npc {
+        INTEGER dataset_id PK,FK
+        INTEGER id PK "article_id de TibiaWiki"
+        TEXT title
+        TEXT name
+        TEXT job
+        TEXT race
+        TEXT gender
+        TEXT city
+        TEXT location
+        TEXT subarea
+        INTEGER x "NULL si no tiene"
+        INTEGER y
+        INTEGER z
+        TEXT version
+        TEXT status "active | event"
+        TEXT image_url
+        TEXT wiki_url
+        TEXT wiki_edited_at
+    }
+    item {
+        INTEGER dataset_id PK,FK
+        INTEGER id PK
+        TEXT title
+        TEXT name
+        TEXT image_url
+        TEXT wiki_url
+    }
+    npc_offer {
+        INTEGER dataset_id FK
+        INTEGER npc_id FK
+        INTEGER item_id FK
+        TEXT kind "buy | sell"
+        INTEGER price
+        INTEGER currency_item_id FK
+    }
+    npc_destination {
+        INTEGER dataset_id FK
+        INTEGER npc_id FK
+        TEXT name
+        INTEGER price
+        TEXT notes
+    }
+    rashid_position {
+        INTEGER dataset_id PK,FK
+        INTEGER day PK "0 lunes .. 6 domingo"
+        TEXT city
+        TEXT location
+        INTEGER x
+        INTEGER y
+        INTEGER z
+    }
+    imbuement {
+        INTEGER dataset_id PK,FK
+        INTEGER id PK
+        TEXT title
+        TEXT name
+        TEXT tier "Basic | Intricate | Powerful"
+        TEXT type
+        TEXT category
+        TEXT effect
+        TEXT slots
+        TEXT version
+        TEXT image_url
+        TEXT wiki_url
+        TEXT wiki_edited_at
+    }
+    imbuement_material {
+        INTEGER dataset_id PK,FK
+        INTEGER imbuement_id PK,FK
+        INTEGER item_id PK,FK
+        INTEGER amount
+    }
+    image_cache {
+        TEXT file_name PK
+        TEXT url
+        TEXT article_edited_at
+        TEXT resolved_at
+    }
+```
+
 | Tabla | Contenido |
 | --- | --- |
 | `dataset` | Versión, estado (`staging`/`active`/`retired`), origen, conteos |
